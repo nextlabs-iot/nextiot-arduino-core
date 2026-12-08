@@ -1,0 +1,36 @@
+{
+  "name": "NextIoT Core",
+  "version": "0.6.1",
+  "description": "Connects ESP32, ESP8266, Raspberry Pi Pico W and Arduino UNO R4 WiFi devices to NextIoT and sends data: Wi-Fi, HTTPS, the clock, an outbox, logs and deep sleep (ESP32, ESP8266).",
+  "keywords": [
+    "iot",
+    "nextiot",
+    "telemetry",
+    "mqtt",
+    "ota",
+    "esp32",
+    "esp8266",
+    "raspberry-pi-pico-w",
+    "arduino-uno-r4"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nextlabs-iot/nextiot-arduino-core.git"
+  },
+  "homepage": "https://github.com/nextlabs-iot/nextiot-arduino-core",
+  "license": "MIT",
+  "authors": [
+    {
+      "name": "NextLabs",
+      "maintainer": true
+    }
+  ],
+  "frameworks": "arduino",
+  "platforms": [
+    "espressif32",
+    "espressif8266",
+    "raspberrypi",
+    "renesas-ra"
+  ],
+  "headers": "NextIoTCore.h"
+}

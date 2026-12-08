@@ -1,0 +1,53 @@
+{
+  "key": "nextiot-core",
+  "name": "NextIoT Core",
+  "version": "0.6.1",
+  "framework": "arduino",
+  "description": "The base NextIoT library: Wi-Fi, HTTPS, the clock from NextIoT, timestamped values with units, an offline outbox (optionally in flash), heartbeats, device logs and deep sleep. The other NextIoT modules attach to it. No library from anyone else is needed.",
+  "platforms": [
+    "esp32",
+    "esp8266",
+    "rp2040-pico-w",
+    "rp2350-pico-2-w",
+    "uno-r4-wifi"
+  ],
+  "dependencies": [],
+  "compatibility": {
+    "arduino_esp32": ">=3.0",
+    "arduino_esp8266": ">=3.1",
+    "arduino_pico": ">=6.5",
+    "arduino_renesas_uno": ">=1.6"
+  },
+  "examples": [
+    {
+      "key": "SendData",
+      "title": "Send data",
+      "description": "Wi-Fi, time zone and sensor values every 30 seconds: the smallest NextIoT sketch.",
+      "path": "examples/SendData"
+    },
+    {
+      "key": "OfflineBuffer",
+      "title": "Timestamps and offline buffer",
+      "description": "Readings keep the time they were measured and wait on the device while the server is unreachable.",
+      "path": "examples/OfflineBuffer"
+    },
+    {
+      "key": "Logs",
+      "title": "Device logs",
+      "description": "Debug, info, warning and error lines on the device's Logs tab.",
+      "path": "examples/Logs"
+    },
+    {
+      "key": "VerifiedServer",
+      "title": "Verified server (CA)",
+      "description": "When a CA certificate is needed, where to get it, and how to use it.",
+      "path": "examples/VerifiedServer"
+    },
+    {
+      "key": "DeepSleep",
+      "title": "Battery and deep sleep",
+      "description": "Wake, measure, send and sleep.",
+      "path": "examples/DeepSleep"
+    }
+  ]
+}
