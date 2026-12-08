@@ -78,7 +78,7 @@ jobs:
           tar -xzf "${archive}" -C "${HOME}/.local/bin" arduino-cli
           rm "${archive}" checksums.txt
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
-      - name: Install the board package (the library needs no other library)
+      - name: Install the board package (no third-party libraries needed)
         run: |
           arduino-cli config init
           arduino-cli core update-index --additional-urls "${{ matrix.index_url }}"
