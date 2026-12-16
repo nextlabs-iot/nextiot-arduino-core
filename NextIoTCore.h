@@ -38,6 +38,7 @@
 #include "NextIoTPlatform.h"
 
 #include "NextIoTJson.h"
+#include "NextIoTOutbox.h"
 #include "NextIoTSettings.h"
 #include "NextIoTTransport.h"
 
@@ -128,6 +129,9 @@ class NextIoTUplink {
   virtual bool connected() = 0;
   // HTTP(S) may carry data and commands while this is not connected.
   virtual bool fallback() const = 0;
+  // How long it has been out of reach (0 while connected): HTTP(S) takes
+  // over only after a while (nextiotUseHttpFallback).
+  virtual uint32_t downForMs() const = 0;
   // The largest message that can go to `topic` (".../<device>/<topic>").
   virtual size_t room(const char* topic) = 0;
   virtual bool publish(const char* topic, const String& payload) = 0;
@@ -212,8 +216,15 @@ class NextIoTCore {
   bool send(const char* key, T value) { add(key, value); return send(); }
   template <typename T>
   bool send(const char* key, T value, const char* unit) { add(key, value, unit); return send(); }
+  // How many readings the outbox keeps while they cannot be sent (default
+  // 50; the oldest goes first). Readings are kept compact (about 140 bytes
+  // for ten values), and whatever this says, the oldest also goes when free
+  // memory runs low (48 KB on ESP32 and the Pico), so an outbox never starves
+  // TLS or the sketch.
   void setQueueSize(uint16_t readings) { queueLimit_ = readings ? readings : 1; trimQueue(); saveQueue(); }
   size_t queued() const;
+  // About how much RAM the readings waiting to be sent take.
+  size_t outboxBytes() const { return outbox_.bytes(); }
   // True while add() has values that send() has not stamped yet.
   bool hasValues() const { return !current_.empty(); }
 
@@ -253,6 +264,12 @@ class NextIoTCore {
   bool wifiConnected() const;
   bool wifiManaged() const { return wifiManaged_; }
   const String& wifiSsid() const { return wifiSsid_; }
+  // Signal strength in dBm (0 while not connected).
+  int wifiRssi() const;
+  // Join another network: saved, then the device restarts. If it cannot join
+  // it within 90 s it goes back to the network it had (and logs a warning).
+  // False when the name or password cannot be a Wi-Fi network's.
+  bool switchWifi(const String& ssid, const String& password);
   // How long Wi-Fi has been down (0 while it is up).
   uint32_t wifiDownMs() const { return wifiDownSince_ ? millis() - wifiDownSince_ : 0; }
   bool wokeFromSleep() const { return wokeFromSleep_; }
@@ -294,13 +311,15 @@ class NextIoTCore {
   bool persistQueue_ = false;
   bool logToSerial_ = false;
   bool slowWifiRetry_ = false;
+  bool wifiTrial_ = false;
 
   // state
   int lastStatus_ = 0;
   String lastError_, queueError_, lastTransport_;
   std::vector<Value> current_, currentUnits_;
   time_t currentAt_ = 0;
-  std::vector<String> queue_;
+  uint32_t currentMs_ = 0;
+  NextIoTOutbox outbox_;
   std::vector<Value> units_;
   String pendingPayload_, pendingBatchId_;
   uint16_t pendingCount_ = 0;
@@ -327,12 +346,15 @@ class NextIoTCore {
   void addSample(const char* key, bool finite, const String& json, const char* unit, time_t at);
   String unitFor(const char* key) const;
   void keepWifi();
+  void chooseWifi();
+  void keepWifiTrial();
   void trimQueue();
   bool saveQueue();
   void restoreQueue();
   void acceptPending(const char* transport);
   void refusePending();
   void stampCurrent();
+  void keep(time_t at, uint32_t takenMs, const std::vector<NextIoTOutbox::Reading>& values);
   bool flushQueue();
   void applyTimezone();
   void startNtp();

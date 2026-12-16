@@ -6,8 +6,8 @@
 // and goes out by itself when the server is reachable again.
 //
 // The clock is set from NextIoT's own answers as soon as Wi-Fi is up (NTP is
-// only the fallback). Readings taken before that carry no time and are
-// stamped by the server on arrival.
+// only the fallback). Readings taken before that get their real time once it
+// is set, from how long ago they were taken.
 
 #include <NextIoTCore.h>
 

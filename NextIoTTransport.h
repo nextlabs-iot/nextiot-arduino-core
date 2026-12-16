@@ -42,6 +42,11 @@ using NextIoTTrustAnchors = std::unique_ptr<NextIoTNoAnchors>;
 #endif
 
 
+// The ESP32 core waits up to 120 s for a TLS handshake, and every
+// connection is made from loop(): on a weak link one attempt stopped the
+// sketch for minutes. A handshake takes 1 to 3 s.
+constexpr unsigned long kNextiotTlsHandshakeSeconds = 15;
+
 // Verify against the CA when there is one. Without one, ESP32, ESP8266 and
 // the Pico encrypt without verifying the server; the UNO R4's Wi-Fi chip
 // cannot skip the check and verifies against its own public CAs.
@@ -53,6 +58,7 @@ inline void nextiotConfigureTls(NextIoTSecureClient& client, const char* caPem, 
 #elif NEXTIOT_ESP32
   if (hasCa) client.setCACert(caPem);
   else client.setInsecure();
+  client.setHandshakeTimeout(kNextiotTlsHandshakeSeconds);
   (void)anchors;
 #else
   if (hasCa) {

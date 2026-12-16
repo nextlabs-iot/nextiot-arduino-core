@@ -83,6 +83,105 @@ inline size_t nextiotLogLength(const char* text, size_t length) {
   return cut;
 }
 
+// Which Wi-Fi a device starts with. A network set on the device itself (over
+// Serial, on the phone page or with the console's set_wifi command) wins over
+// the one in the sketch, so Wi-Fi changes without new firmware. Firmware that
+// names another network wins again: the newest change counts. The sketch's
+// network is remembered by a fingerprint, not by its password.
+inline bool nextiotDeviceWifiWins(bool setOnDevice, const char* sketchFingerprint, const char* rememberedFingerprint) {
+  sketchFingerprint = sketchFingerprint ? sketchFingerprint : "";
+  rememberedFingerprint = rememberedFingerprint ? rememberedFingerprint : "";
+  return setOnDevice && std::strcmp(sketchFingerprint, rememberedFingerprint) == 0;
+}
+
+// A network sent with set_wifi is tried for kNextiotWifiTrialMs after the
+// restart; if the device cannot join it by then it goes back to the network
+// it had, so a mistyped password never strands a device out of reach.
+const uint32_t kNextiotWifiTrialMs = 90000;
+enum class NextIoTWifiTrial { None, Waiting, Joined, GiveUp };
+
+inline NextIoTWifiTrial nextiotWifiTrial(bool trying, bool connected, uint32_t sinceStartMs) {
+  if (!trying) return NextIoTWifiTrial::None;
+  if (connected) return NextIoTWifiTrial::Joined;
+  return sinceStartMs >= kNextiotWifiTrialMs ? NextIoTWifiTrial::GiveUp : NextIoTWifiTrial::Waiting;
+}
+
+// A network name and password Wi-Fi accepts: 1 to 32 bytes of name; no
+// password (an open network) or 8 to 63 characters.
+inline bool nextiotValidWifi(const char* ssid, const char* password) {
+  const size_t name = ssid ? std::strlen(ssid) : 0;
+  const size_t secret = password ? std::strlen(password) : 0;
+  return name >= 1 && name <= 32 && (secret == 0 || (secret >= 8 && secret <= 63));
+}
+
+// When to connect to the MQTT broker again.
+//
+// The broker ends a session when another client connects with the same
+// client ID, and a NextIoT device's client ID is its device ID: two devices
+// given the same ID knock each other off every few seconds, for good. A
+// connection that ends within kShortMs counts as short. After three short
+// ones in a row takenOver() says so, and each further one doubles the wait
+// before reconnecting, as does each failed attempt (5 s up to 60 s), so a
+// device does not hammer the broker or its twin. A connection that lasts
+// resets both.
+struct NextIoTReconnect {
+  static const uint32_t kBaseMs = 5000;
+  static const uint32_t kMostMs = 60000;
+  static const uint32_t kShortMs = 30000;
+
+  uint32_t lastAttempt = 0;  // millis() stamps; 0 = not yet
+  uint32_t connectedAt = 0;  // 0 while not connected
+  uint32_t downSince = 0;    // 0 while connected, or before the first attempt
+  uint8_t shortInARow = 0;
+  uint8_t failedInARow = 0;
+
+  static uint32_t stamp(uint32_t now) { return now ? now : 0xFFFFFFFFu; }
+
+  bool due(uint32_t now) const { return !lastAttempt || now - lastAttempt >= waitMs(); }
+  uint32_t waitMs() const {
+    const uint8_t doublings = (shortInARow > 3 ? shortInARow - 3 : 0) + failedInARow;
+    uint32_t wait = kBaseMs;
+    for (uint8_t i = 0; i < doublings && wait < kMostMs; ++i) wait *= 2;
+    return wait < kMostMs ? wait : kMostMs;
+  }
+  void attempted(uint32_t now) {
+    lastAttempt = stamp(now);
+    if (!connectedAt && !downSince) downSince = stamp(now);
+  }
+  void opened(uint32_t now) {
+    connectedAt = stamp(now);
+    downSince = 0;
+    failedInARow = 0;
+  }
+  void failed(uint32_t) {
+    if (failedInARow < 16) ++failedInARow;
+  }
+  // The connection that was open has ended.
+  void ended(uint32_t now) {
+    if (!connectedAt) return;
+    if (now - connectedAt < kShortMs) {
+      if (shortInARow < 16) ++shortInARow;
+    } else {
+      shortInARow = 0;
+    }
+    connectedAt = 0;
+    downSince = stamp(now);
+  }
+  bool takenOver() const { return shortInARow >= 3; }
+  // How long the broker has been out of reach (0 while connected).
+  uint32_t downFor(uint32_t now) const { return connectedAt || !downSince ? 0 : now - downSince; }
+};
+
+// HTTPS carries data and commands (when the sketch allows the fallback) only
+// once MQTT has been out of reach this long. Otherwise a broker restart, or a
+// twin taking the connection over, traded a reconnect for an HTTPS request,
+// 2 to 4 s of TLS handshake each, every few seconds.
+const uint32_t kNextiotHttpFallbackAfterMs = 30000;
+
+inline bool nextiotUseHttpFallback(bool allowed, bool connected, uint32_t downForMs) {
+  return allowed && !connected && downForMs >= kNextiotHttpFallbackAfterMs;
+}
+
 // The Wi-Fi to join. A password belongs to its network, so a saved one never
 // goes to another: a network named in the sketch or over Serial uses exactly
 // the password given, and "" means an open network. An empty name uses the

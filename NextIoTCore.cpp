@@ -20,6 +20,16 @@ const uint32_t kQueueRetryMs = 30000;
 const uint32_t kReceiptWaitMs = 1500;
 const size_t kSamplesPerRequest = 20;
 const size_t kSamplesPerMessage = 10;     // over the uplink (MQTT)
+// The outbox never takes the last of the heap: below this much free memory
+// the oldest unsent reading goes, so TLS (about 40 KB on ESP32 for a
+// handshake) and the sketch keep working however long the device is offline.
+#if NEXTIOT_ESP32 || NEXTIOT_PICO
+const uint32_t kOutboxHeapReserve = 48 * 1024;
+#elif NEXTIOT_ESP8266
+const uint32_t kOutboxHeapReserve = 16 * 1024;
+#else
+const uint32_t kOutboxHeapReserve = 4 * 1024;
+#endif
 const size_t kLogLines = 30;
 const char* const kLevelNames[] = {"debug", "info", "warn", "error"};
 
@@ -296,22 +306,7 @@ bool NextIoTCore::begin() {
   // A CA set from the console wins over the one built in.
   caPem_ = NextIoTSettings::get(NextIoTKeys::kCaRemote) == "1" ? NextIoTSettings::get(NextIoTKeys::kCa)
                                                                 : remembered(NextIoTKeys::kCa, caPem_);
-  if (wifiManaged_) {
-    // Not remembered() per value: a network named here brings its own
-    // password, and "" is an open network, not "use the saved password".
-    const String savedSsid = NextIoTSettings::get(NextIoTKeys::kWifiSsid);
-    const String savedPassword = NextIoTSettings::get(NextIoTKeys::kWifiPassword);
-    const NextIoTWifiChoice wifi = nextiotChooseWifi(wifiSsid_.c_str(), wifiPassword_.c_str(),
-                                                     savedSsid.c_str(), savedPassword.c_str(), false);
-    const String ssid = wifi.ssid, password = wifi.password;
-    if (ssid != savedSsid) NextIoTSettings::put(NextIoTKeys::kWifiSsid, ssid);
-    if (password != savedPassword) {
-      if (password.length()) NextIoTSettings::put(NextIoTKeys::kWifiPassword, password);
-      else NextIoTSettings::remove(NextIoTKeys::kWifiPassword);
-    }
-    wifiSsid_ = ssid;
-    wifiPassword_ = password;
-  }
+  if (wifiManaged_) chooseWifi();
   begun_ = true;
   restoreQueue();
 #if NEXTIOT_ESP32
@@ -359,7 +354,108 @@ bool NextIoTCore::wifiConnected() const {
 }
 
 
+int NextIoTCore::wifiRssi() const {
+  return wifiConnected() ? static_cast<int>(WiFi.RSSI()) : 0;
+}
+
+
+void NextIoTCore::chooseWifi() {
+  const String savedSsid = NextIoTSettings::get(NextIoTKeys::kWifiSsid);
+  const String savedPassword = NextIoTSettings::get(NextIoTKeys::kWifiPassword);
+  const String sketchPrint = wifiSsid_.length() ? nextiotSha256Hex(wifiSsid_ + "\n" + wifiPassword_) : String();
+  const String rememberedPrint = NextIoTSettings::get(NextIoTKeys::kWifiSketch);
+  if (savedSsid.length() &&
+      nextiotDeviceWifiWins(NextIoTSettings::get(NextIoTKeys::kWifiSetup) == "1", sketchPrint.c_str(),
+                            rememberedPrint.c_str())) {
+    // Set on the device, and the sketch's network is the one it had before.
+    wifiSsid_ = savedSsid;
+    wifiPassword_ = savedPassword;
+  } else {
+    // Not remembered() per value: a network named here brings its own
+    // password, and "" is an open network, not "use the saved password".
+    const NextIoTWifiChoice wifi = nextiotChooseWifi(wifiSsid_.c_str(), wifiPassword_.c_str(),
+                                                     savedSsid.c_str(), savedPassword.c_str(), false);
+    const String ssid = wifi.ssid, password = wifi.password;
+    if (ssid != savedSsid) NextIoTSettings::put(NextIoTKeys::kWifiSsid, ssid);
+    if (password != savedPassword) {
+      if (password.length()) NextIoTSettings::put(NextIoTKeys::kWifiPassword, password);
+      else NextIoTSettings::remove(NextIoTKeys::kWifiPassword);
+    }
+    if (wifiSsid_.length()) {
+      // The sketch's network won: one set on the device later wins over it.
+      NextIoTSettings::remove(NextIoTKeys::kWifiSetup);
+      if (sketchPrint != rememberedPrint) NextIoTSettings::put(NextIoTKeys::kWifiSketch, sketchPrint);
+    }
+    wifiSsid_ = ssid;
+    wifiPassword_ = password;
+  }
+  const String trial = NextIoTSettings::get(NextIoTKeys::kWifiTrial);
+  wifiTrial_ = trial == "1";
+  if (trial.startsWith("failed:")) {
+    log(Warn, String("Could not join the Wi-Fi \"") + trial.substring(7) + "\" within " +
+                  String(kNextiotWifiTrialMs / 1000) + " s; back on \"" + wifiSsid_ + "\"");
+    NextIoTSettings::remove(NextIoTKeys::kWifiTrial);
+  }
+}
+
+
+bool NextIoTCore::switchWifi(const String& ssid, const String& password) {
+  if (!nextiotValidWifi(ssid.c_str(), password.c_str())) {
+    lastError_ = "A Wi-Fi name is 1 to 32 bytes; a password is empty (open network) or 8 to 63 characters";
+    return false;
+  }
+  // Remember the network to go back to, unless one is already being tried.
+  if (NextIoTSettings::get(NextIoTKeys::kWifiTrial) != "1") {
+    NextIoTSettings::put(NextIoTKeys::kWifiPrevSsid, wifiSsid_);
+    if (wifiPassword_.length()) NextIoTSettings::put(NextIoTKeys::kWifiPrevPass, wifiPassword_);
+    else NextIoTSettings::remove(NextIoTKeys::kWifiPrevPass);
+  }
+  NextIoTSettings::put(NextIoTKeys::kWifiSsid, ssid);
+  if (password.length()) NextIoTSettings::put(NextIoTKeys::kWifiPassword, password);
+  else NextIoTSettings::remove(NextIoTKeys::kWifiPassword);
+  NextIoTSettings::put(NextIoTKeys::kWifiSetup, "1");
+  NextIoTSettings::put(NextIoTKeys::kWifiTrial, "1");
+  log(Info, String("Switching to the Wi-Fi \"") + ssid + "\"; back to \"" + wifiSsid_ + "\" if it cannot join in " +
+                String(kNextiotWifiTrialMs / 1000) + " s");
+  flushLogs(true);
+  delay(200);
+  nextiotRestart();
+  return true;
+}
+
+
+void NextIoTCore::keepWifiTrial() {
+  switch (nextiotWifiTrial(wifiTrial_, wifiConnected(), millis())) {
+    case NextIoTWifiTrial::Joined:
+      wifiTrial_ = false;
+      NextIoTSettings::remove(NextIoTKeys::kWifiTrial);
+      NextIoTSettings::remove(NextIoTKeys::kWifiPrevSsid);
+      NextIoTSettings::remove(NextIoTKeys::kWifiPrevPass);
+      log(Info, String("Joined the Wi-Fi \"") + wifiSsid_ + "\"");
+      break;
+    case NextIoTWifiTrial::GiveUp: {
+      wifiTrial_ = false;
+      const String previousSsid = NextIoTSettings::get(NextIoTKeys::kWifiPrevSsid);
+      const String previousPassword = NextIoTSettings::get(NextIoTKeys::kWifiPrevPass);
+      if (previousSsid.length()) {
+        NextIoTSettings::put(NextIoTKeys::kWifiSsid, previousSsid);
+        if (previousPassword.length()) NextIoTSettings::put(NextIoTKeys::kWifiPassword, previousPassword);
+        else NextIoTSettings::remove(NextIoTKeys::kWifiPassword);
+      }
+      NextIoTSettings::remove(NextIoTKeys::kWifiPrevSsid);
+      NextIoTSettings::remove(NextIoTKeys::kWifiPrevPass);
+      NextIoTSettings::put(NextIoTKeys::kWifiTrial, String("failed:") + wifiSsid_);
+      nextiotRestart();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+
 void NextIoTCore::keepWifi() {
+  if (wifiTrial_) keepWifiTrial();
   if (wifiConnected()) {
     wifiDownSince_ = 0;
     wifiRestartPending_ = false;
@@ -426,39 +522,25 @@ void NextIoTCore::keepClock() {
 
 namespace {
 
-// {"measured_at":...,"metrics":{...},"units":{...}}
-template <typename Values>
-String sampleJson(const String& stamp, const Values& metrics, const Values& units) {
-  String out;
-  NextIoTJsonWriter json(out);
-  json.beginObject();
-  if (stamp.length()) json.field("measured_at", stamp);
-  json.key("metrics").beginObject();
-  for (const auto& metric : metrics) json.key(metric.key).raw(metric.json);
-  json.endObject();
-  bool anyUnit = false;
-  for (const auto& unit : units) {
-    if (!unit.json.length()) continue;
-    if (!anyUnit) { json.key("units").beginObject(); anyUnit = true; }
-    json.key(unit.key).value(unit.json);
-  }
-  if (anyUnit) json.endObject();
-  json.endObject();
-  return out;
+String stampFor(time_t at, void* core) {
+  return static_cast<const NextIoTCore*>(core)->timestamp(at);
 }
 
 }  // namespace
 
 
 size_t NextIoTCore::queued() const {
-  return queue_.size() + pendingCount_ + (current_.empty() ? 0 : 1);
+  return outbox_.size() + pendingCount_ + (current_.empty() ? 0 : 1);
 }
 
 
 void NextIoTCore::addValue(const char* key, bool finite, const String& json, const char* unit) {
   if (!key || !key[0]) return;
   if (!finite) { lastError_ = "Non-finite sensor value refused"; return; }
-  if (current_.empty()) currentAt_ = nextiotNow();
+  if (current_.empty()) {
+    currentAt_ = nextiotNow();
+    currentMs_ = nextiotStamp(millis());
+  }
   bool found = false;
   for (Value& value : current_) {
     if (value.key == key) { value.json = json; found = true; break; }
@@ -476,30 +558,41 @@ void NextIoTCore::addValue(const char* key, bool finite, const String& json, con
 void NextIoTCore::addSample(const char* key, bool finite, const String& json, const char* unit, time_t at) {
   if (!key || !key[0]) return;
   if (!finite) { lastError_ = "Non-finite sensor value refused"; return; }
-  const std::vector<Value> metric{Value{String(key), json}};
   const String named = unit && unit[0] ? String(unit) : unitFor(key);
-  const std::vector<Value> units{Value{String(key), named}};
-  queue_.push_back(sampleJson(at > 1600000000 ? timestamp(at) : String(), metric, units));
-  trimQueue();
-  saveQueue();
+  // A time given by the sketch is used as it is: without one (at too small)
+  // the reading goes without a time, as before.
+  keep(at > 1600000000 ? at : 0, 0, {NextIoTOutbox::Reading{String(key), json, named}});
 }
 
 
 void NextIoTCore::stampCurrent() {
   if (current_.empty()) return;
   // A unit given with the value wins over the one set for the key.
-  std::vector<Value> units;
+  std::vector<NextIoTOutbox::Reading> values;
+  values.reserve(current_.size());
   for (const Value& value : current_) {
     String unit = unitFor(value.key.c_str());
     for (const Value& given : currentUnits_) {
       if (given.key == value.key) unit = given.json;
     }
-    units.push_back(Value{value.key, unit});
+    values.push_back(NextIoTOutbox::Reading{value.key, value.json, unit});
   }
-  queue_.push_back(sampleJson(timestamp(currentAt_ ? currentAt_ : nextiotNow()), current_, units));
+  // Measured before the clock was set: millis() dates it once it is.
+  keep(currentAt_ > 1600000000 ? currentAt_ : 0, currentMs_, values);
   current_.clear();
   currentUnits_.clear();
   currentAt_ = 0;
+  currentMs_ = 0;
+}
+
+
+void NextIoTCore::keep(time_t at, uint32_t takenMs, const std::vector<NextIoTOutbox::Reading>& values) {
+  if (!outbox_.push(at, takenMs, values)) {
+    ++droppedSamples_;
+    queueError_ = "Outbox: too many different metric names and units at once; reading dropped";
+    lastError_ = queueError_;
+    return;
+  }
   trimQueue();
   saveQueue();
 }
@@ -526,10 +619,17 @@ String NextIoTCore::unitFor(const char* key) const {
 
 
 void NextIoTCore::trimQueue() {
-  while (!queue_.empty() && queue_.size() + pendingCount_ > queueLimit_) {
-    queue_.erase(queue_.begin());  // Never discard a batch waiting for server confirmation.
+  while (!outbox_.empty() && outbox_.size() + pendingCount_ > queueLimit_) {
+    outbox_.dropFront(1);  // Never discard a batch waiting for server confirmation.
     ++droppedSamples_;
     queueError_ = "Outbox full: oldest unsent sample dropped (see droppedSamples())";
+    lastError_ = queueError_;
+  }
+  // However many readings setQueueSize() allows, memory comes first.
+  while (outbox_.size() > 1 && nextiotFreeHeap() < kOutboxHeapReserve) {
+    outbox_.dropFront(1);
+    ++droppedSamples_;
+    queueError_ = "Outbox: memory is low, oldest unsent sample dropped (see droppedSamples())";
     lastError_ = queueError_;
   }
 }
@@ -540,7 +640,9 @@ bool NextIoTCore::saveQueue() {
   String json;
   NextIoTJsonWriter saved(json);
   saved.beginObject().field("device", deviceId_).key("queue").beginArray();
-  for (const String& sample : queue_) saved.raw(sample);
+  const time_t now = nextiotNow();
+  const uint32_t nowMs = millis();
+  for (size_t i = 0; i < outbox_.size(); ++i) saved.raw(outbox_.sampleJson(i, now, nowMs, stampFor, this));
   saved.endArray()
       .field("pending", pendingPayload_)
       .field("count", pendingCount_)
@@ -578,7 +680,7 @@ void NextIoTCore::discardQueued() {
   droppedSamples_ += queued();
   current_.clear();
   currentUnits_.clear();
-  queue_.clear();
+  outbox_.clear();
   pendingPayload_ = "";
   pendingBatchId_ = "";
   pendingCount_ = 0;
@@ -606,12 +708,12 @@ void NextIoTCore::restoreQueue() {
   const NextIoTJson saved = NextIoTJson::parse(json);
   if (!saved.isObject()) { queueError_ = "Stored outbox is unreadable"; return; }
   if (!saved["device"].equals(deviceId_.c_str())) { queueError_ = "Outbox belongs to another device identity"; return; }
-  queue_.clear();
+  outbox_.clear();
   NextIoTJson::Cursor cursor;
   NextIoTJson sample;
   const NextIoTJson samples = saved["queue"];
   while (samples.nextItem(cursor, sample)) {
-    if (sample.isObject()) queue_.push_back(sample.json());
+    if (sample.isObject()) outbox_.pushJson(sample.json());
   }
   pendingPayload_ = saved["pending"].str();
   pendingBatchId_ = saved["batch"].str();
@@ -642,7 +744,7 @@ void NextIoTCore::acceptPending(const char* transport) {
   pendingBatchId_ = "";
   pendingCount_ = 0;
   pendingSentAt_ = 0;
-  retryQueue_ = !queue_.empty();
+  retryQueue_ = !outbox_.empty();
   queueError_ = "";
   lastError_ = "";
   saveQueue();
@@ -659,7 +761,7 @@ void NextIoTCore::refusePending() {
   pendingBatchId_ = "";
   pendingCount_ = 0;
   pendingSentAt_ = 0;
-  retryQueue_ = !queue_.empty();
+  retryQueue_ = !outbox_.empty();
   saveQueue();
 }
 
@@ -739,8 +841,17 @@ bool NextIoTCore::flushQueue() {
     retryQueue_ = true;
     return false;
   }
+  if (uplink_ && !overUplink && !uplink_->connected() &&
+      !nextiotUseHttpFallback(true, false, uplink_->downForMs())) {
+    // Usually MQTT is back within seconds; HTTPS takes over after 30 s.
+    lastError_ = uplink_->error().length() ? uplink_->error()
+                                            : String("MQTT reconnecting; the outbox waits (HTTPS after 30 s)");
+    retryQueue_ = true;
+    lastQueueRetry_ = millis();
+    return false;
+  }
   const size_t perMessage = overUplink ? kSamplesPerMessage : kSamplesPerRequest;
-  while (pendingCount_ || !queue_.empty()) {
+  while (pendingCount_ || !outbox_.empty()) {
     if (!pendingCount_) {
       // Kept unchanged across retries and fallback, so a lost response cannot
       // store the same batch twice. Flash persistence keeps this ID too.
@@ -748,35 +859,34 @@ bool NextIoTCore::flushQueue() {
                         String(static_cast<uint32_t>(random(0x7FFFFFFF)), HEX) + "-" + String(++batchSequence_);
       String head;
       NextIoTJsonWriter(head).beginObject().field("batch_id", pendingBatchId_).key("samples");
-      size_t size = head.length() + 3;  // "[", "]}"
+      pendingPayload_ = head;
+      pendingPayload_ += '[';
+      const size_t most = outbox_.size() < perMessage ? outbox_.size() : perMessage;
+      const time_t now = nextiotNow();
+      const uint32_t nowMs = millis();
       size_t count = 0;
-      const size_t most = queue_.size() < perMessage ? queue_.size() : perMessage;
       while (count < most) {
-        const size_t grow = queue_[count].length() + (count ? 1 : 0);
-        if (overUplink && size + grow > room) break;
-        size += grow;
+        const String sample = outbox_.sampleJson(count, now, nowMs, stampFor, this);
+        const size_t grow = sample.length() + (count ? 1 : 0);
+        if (overUplink && pendingPayload_.length() + grow + 2 > room) break;  // + "]}"
+        if (count) pendingPayload_ += ',';
+        pendingPayload_ += sample;
         ++count;
       }
       if (!count) {
-        queue_.erase(queue_.begin());
+        outbox_.dropFront(1);
         ++droppedSamples_;
         pendingBatchId_ = "";
+        pendingPayload_ = "";
         queueError_ = "Sample exceeds MQTT packet capacity; dropped (see droppedSamples())";
         lastError_ = queueError_;
-        retryQueue_ = !queue_.empty();
+        retryQueue_ = !outbox_.empty();
         saveQueue();
         return false;
       }
-      pendingPayload_ = head;
-      pendingPayload_.reserve(size);
-      pendingPayload_ += '[';
-      for (size_t i = 0; i < count; ++i) {
-        if (i) pendingPayload_ += ',';
-        pendingPayload_ += queue_[i];
-      }
       pendingPayload_ += "]}";
       pendingCount_ = static_cast<uint16_t>(count);
-      queue_.erase(queue_.begin(), queue_.begin() + count);
+      outbox_.dropFront(count);
       if (!saveQueue()) return false;
     }
     if (overUplink) {
@@ -839,7 +949,7 @@ void NextIoTCore::deliver(const String& json) {
 // ---------------------------------------------------------------------------
 
 void NextIoTCore::log(LogLevel level, const String& message) {
-  const uint8_t index = level < Debug || level > Error ? Info : static_cast<uint8_t>(level);
+  const uint8_t index = level < Debug || level > Error ? static_cast<uint8_t>(Info) : static_cast<uint8_t>(level);
   if (logToSerial_) {
     Serial.print("[");
     Serial.print(kLevelNames[index]);
