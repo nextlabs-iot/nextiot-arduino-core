@@ -312,6 +312,7 @@ class NextIoTCore {
   bool logToSerial_ = false;
   bool slowWifiRetry_ = false;
   bool wifiTrial_ = false;
+  uint32_t wifiTrialStartedAt_ = 0;  // 0: tried since boot (a restart during the trial)
 
   // state
   int lastStatus_ = 0;
@@ -348,6 +349,7 @@ class NextIoTCore {
   void keepWifi();
   void chooseWifi();
   void keepWifiTrial();
+  void joinWifi(const String& ssid, const String& password);
   void trimQueue();
   bool saveQueue();
   void restoreQueue();

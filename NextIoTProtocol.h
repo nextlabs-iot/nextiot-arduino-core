@@ -94,9 +94,10 @@ inline bool nextiotDeviceWifiWins(bool setOnDevice, const char* sketchFingerprin
   return setOnDevice && std::strcmp(sketchFingerprint, rememberedFingerprint) == 0;
 }
 
-// A network sent with set_wifi is tried for kNextiotWifiTrialMs after the
-// restart; if the device cannot join it by then it goes back to the network
-// it had, so a mistyped password never strands a device out of reach.
+// A network sent with set_wifi is tried for kNextiotWifiTrialMs from the
+// switch (made without a restart, so waiting readings stay); if the device
+// cannot join it by then it goes back to the network it had, so a mistyped
+// password never strands a device out of reach.
 const uint32_t kNextiotWifiTrialMs = 90000;
 enum class NextIoTWifiTrial { None, Waiting, Joined, GiveUp };
 

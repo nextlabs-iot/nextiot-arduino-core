@@ -1,7 +1,7 @@
 {
   "key": "nextiot-core",
   "name": "NextIoT Core",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "framework": "arduino",
   "description": "The base NextIoT library: Wi-Fi, HTTPS, the clock from NextIoT, timestamped values with units, an offline outbox (optionally in flash), heartbeats, device logs and deep sleep. The other NextIoT modules attach to it. No library from anyone else is needed.",
   "platforms": [

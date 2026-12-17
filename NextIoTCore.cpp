@@ -418,14 +418,27 @@ bool NextIoTCore::switchWifi(const String& ssid, const String& password) {
   log(Info, String("Switching to the Wi-Fi \"") + ssid + "\"; back to \"" + wifiSsid_ + "\" if it cannot join in " +
                 String(kNextiotWifiTrialMs / 1000) + " s");
   flushLogs(true);
-  delay(200);
-  nextiotRestart();
+  // Switched in place, without a restart: readings waiting in RAM stay.
+  wifiTrial_ = true;
+  wifiTrialStartedAt_ = millis();
+  joinWifi(ssid, password);
   return true;
 }
 
 
+void NextIoTCore::joinWifi(const String& ssid, const String& password) {
+  wifiSsid_ = ssid;
+  wifiPassword_ = password;
+  if (!wifiManaged_) return;
+  // keepWifi() starts the new network after the radio has let go of the old.
+  nextiotWifiStop();
+  wifiRestartPending_ = true;
+  lastWifiAttempt_ = millis();
+}
+
+
 void NextIoTCore::keepWifiTrial() {
-  switch (nextiotWifiTrial(wifiTrial_, wifiConnected(), millis())) {
+  switch (nextiotWifiTrial(wifiTrial_, wifiConnected(), millis() - wifiTrialStartedAt_)) {
     case NextIoTWifiTrial::Joined:
       wifiTrial_ = false;
       NextIoTSettings::remove(NextIoTKeys::kWifiTrial);
@@ -437,6 +450,7 @@ void NextIoTCore::keepWifiTrial() {
       wifiTrial_ = false;
       const String previousSsid = NextIoTSettings::get(NextIoTKeys::kWifiPrevSsid);
       const String previousPassword = NextIoTSettings::get(NextIoTKeys::kWifiPrevPass);
+      const String triedSsid = wifiSsid_;
       if (previousSsid.length()) {
         NextIoTSettings::put(NextIoTKeys::kWifiSsid, previousSsid);
         if (previousPassword.length()) NextIoTSettings::put(NextIoTKeys::kWifiPassword, previousPassword);
@@ -444,8 +458,10 @@ void NextIoTCore::keepWifiTrial() {
       }
       NextIoTSettings::remove(NextIoTKeys::kWifiPrevSsid);
       NextIoTSettings::remove(NextIoTKeys::kWifiPrevPass);
-      NextIoTSettings::put(NextIoTKeys::kWifiTrial, String("failed:") + wifiSsid_);
-      nextiotRestart();
+      NextIoTSettings::remove(NextIoTKeys::kWifiTrial);
+      if (previousSsid.length()) joinWifi(previousSsid, previousPassword);
+      log(Warn, String("Could not join the Wi-Fi \"") + triedSsid + "\" within " +
+                    String(kNextiotWifiTrialMs / 1000) + " s; back on \"" + wifiSsid_ + "\"");
       break;
     }
     default:
@@ -827,7 +843,7 @@ bool NextIoTCore::flushQueue() {
     return false;
   }
   if (!wifiConnected()) {
-    lastError_ = "Wi-Fi is not connected; outbox waits (RAM unless persistence enabled)";
+    lastError_ = "Wi-Fi is not connected: readings wait on the device until it is back";
     retryQueue_ = queued() > 0;
     return false;
   }
@@ -837,7 +853,7 @@ bool NextIoTCore::flushQueue() {
   // than wedging it in the smaller MQTT buffer when the broker recovers.
   if (overUplink && pendingCount_ && pendingPayload_.length() > room && uplink_->fallback()) overUplink = false;
   if (uplink_ && !overUplink && !uplink_->fallback()) {
-    lastError_ = uplink_->error().length() ? uplink_->error() : String("MQTT disconnected; strict MQTT outbox waits");
+    lastError_ = uplink_->error().length() ? uplink_->error() : String("MQTT disconnected: readings wait on the device for MQTT");
     retryQueue_ = true;
     return false;
   }
@@ -845,7 +861,7 @@ bool NextIoTCore::flushQueue() {
       !nextiotUseHttpFallback(true, false, uplink_->downForMs())) {
     // Usually MQTT is back within seconds; HTTPS takes over after 30 s.
     lastError_ = uplink_->error().length() ? uplink_->error()
-                                            : String("MQTT reconnecting; the outbox waits (HTTPS after 30 s)");
+                                            : String("MQTT reconnecting: readings wait on the device (HTTPS after 30 s)");
     retryQueue_ = true;
     lastQueueRetry_ = millis();
     return false;
