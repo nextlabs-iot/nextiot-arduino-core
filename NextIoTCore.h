@@ -16,7 +16,7 @@
 //     iot.send("temperature", 23.5);
 //   }
 //
-// The core is everything a sensor needs: Wi-Fi, HTTPS, the clock, values
+// The core is everything a sensor needs: Wi-Fi (or Ethernet), HTTPS, the clock, values
 // with their time and unit, an outbox that survives outages, heartbeats,
 // logs and deep sleep. The other NextIoT libraries attach to it:
 //
@@ -158,6 +158,15 @@ class NextIoTCore {
   // the sketch connects Wi-Fi itself. No password (or "") joins an open
   // network; an empty ssid uses the network this device has saved.
   void setWifi(const char* ssid, const char* password = "");
+  // A device online some other way than Wi-Fi (ESP32 Ethernet, a modem):
+  // `online` says whether its network is up. Call before begin(). From then
+  // on the library asks it, never WiFi.status(), and leaves Wi-Fi alone: no
+  // setWifi() network, setup portal or set_wifi, so the radio stays off (an
+  // ESP32 that makes the Ethernet clock itself cannot run Wi-Fi beside it).
+  //
+  //   iot.setNetworkCheck([] { return ETH.connected() && ETH.hasIP(); });
+  void setNetworkCheck(std::function<bool()> online);
+  bool hasNetworkCheck() const { return static_cast<bool>(networkCheck_); }
   // The CA that signed the server's certificate (PEM). Optional: without it
   // https:// is encrypted but the server is not verified.
   void setCACert(const char* pem);
@@ -261,16 +270,19 @@ class NextIoTCore {
   bool ready() const { return ready_; }
   bool configured() const;
   bool begun() const { return begun_; }
-  bool wifiConnected() const;
+  // Online: Wi-Fi joined, or the sketch's network check says so.
+  bool networkConnected() const;
+  // The same as networkConnected() (its name from before other networks).
+  bool wifiConnected() const { return networkConnected(); }
   bool wifiManaged() const { return wifiManaged_; }
   const String& wifiSsid() const { return wifiSsid_; }
-  // Signal strength in dBm (0 while not connected).
+  // Signal strength in dBm (0 while not connected, and with a network check).
   int wifiRssi() const;
   // Join another network: saved, then the device restarts. If it cannot join
   // it within 90 s it goes back to the network it had (and logs a warning).
   // False when the name or password cannot be a Wi-Fi network's.
   bool switchWifi(const String& ssid, const String& password);
-  // How long Wi-Fi has been down (0 while it is up).
+  // How long the network has been down (0 while it is up).
   uint32_t wifiDownMs() const { return wifiDownSince_ ? millis() - wifiDownSince_ : 0; }
   bool wokeFromSleep() const { return wokeFromSleep_; }
 
@@ -280,7 +292,8 @@ class NextIoTCore {
   void setUplink(NextIoTUplink* uplink) { uplink_ = uplink; }
   NextIoTUplink* uplink() const { return uplink_; }
   // The library joins Wi-Fi (setup over Serial or a phone saves a network).
-  void manageWifi() { wifiManaged_ = true; }
+  // Not with a network check: Wi-Fi stays off then.
+  void manageWifi() { if (!networkCheck_) wifiManaged_ = true; }
   // Retry Wi-Fi less often (the setup portal is open on the same radio).
   void setSlowWifiRetry(bool slow) { slowWifiRetry_ = slow; }
   // A request to NextIoT with the device's credentials. `body` "" = GET.
@@ -305,6 +318,7 @@ class NextIoTCore {
   String wifiSsid_, wifiPassword_;
   String timezone_ = "UTC0";
   String ntpServer_ = "pool.ntp.org";
+  std::function<bool()> networkCheck_;
   bool wifiManaged_ = false;
   bool ready_ = false;
   bool begun_ = false;

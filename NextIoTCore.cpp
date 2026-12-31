@@ -218,6 +218,15 @@ void NextIoTCore::setWifi(const char* ssid, const char* password) {
 }
 
 
+void NextIoTCore::setNetworkCheck(std::function<bool()> online) {
+  if (begun_) {
+    lastError_ = "setNetworkCheck() must be called before begin()";
+    return;
+  }
+  networkCheck_ = std::move(online);
+}
+
+
 void NextIoTCore::setCACert(const char* pem) {
   useCa(pem ? String(pem) : String());
 }
@@ -306,6 +315,14 @@ bool NextIoTCore::begin() {
   // A CA set from the console wins over the one built in.
   caPem_ = NextIoTSettings::get(NextIoTKeys::kCaRemote) == "1" ? NextIoTSettings::get(NextIoTKeys::kCa)
                                                                 : remembered(NextIoTKeys::kCa, caPem_);
+  if (networkCheck_) {
+    // Wi-Fi beside the sketch's own network could break it: never started,
+    // whatever asked for it (setWifi(), the Serial or phone setup).
+    if (wifiManaged_ && wifiSsid_.length()) {
+      log(Warn, String("The Wi-Fi \"") + wifiSsid_ + "\" is not joined: this device is online through the sketch's network check");
+    }
+    wifiManaged_ = false;
+  }
   if (wifiManaged_) chooseWifi();
   begun_ = true;
   restoreQueue();
@@ -349,13 +366,15 @@ bool NextIoTCore::begin() {
 // The loop
 // ---------------------------------------------------------------------------
 
-bool NextIoTCore::wifiConnected() const {
+bool NextIoTCore::networkConnected() const {
+  if (networkCheck_) return networkCheck_();
   return WiFi.status() == WL_CONNECTED;
 }
 
 
 int NextIoTCore::wifiRssi() const {
-  return wifiConnected() ? static_cast<int>(WiFi.RSSI()) : 0;
+  if (networkCheck_) return 0;
+  return networkConnected() ? static_cast<int>(WiFi.RSSI()) : 0;
 }
 
 
@@ -400,6 +419,10 @@ void NextIoTCore::chooseWifi() {
 
 
 bool NextIoTCore::switchWifi(const String& ssid, const String& password) {
+  if (networkCheck_) {
+    lastError_ = "This device is not on Wi-Fi: it is online through the sketch's network check";
+    return false;
+  }
   if (!nextiotValidWifi(ssid.c_str(), password.c_str())) {
     lastError_ = "A Wi-Fi name is 1 to 32 bytes; a password is empty (open network) or 8 to 63 characters";
     return false;
@@ -438,7 +461,7 @@ void NextIoTCore::joinWifi(const String& ssid, const String& password) {
 
 
 void NextIoTCore::keepWifiTrial() {
-  switch (nextiotWifiTrial(wifiTrial_, wifiConnected(), millis() - wifiTrialStartedAt_)) {
+  switch (nextiotWifiTrial(wifiTrial_, networkConnected(), millis() - wifiTrialStartedAt_)) {
     case NextIoTWifiTrial::Joined:
       wifiTrial_ = false;
       NextIoTSettings::remove(NextIoTKeys::kWifiTrial);
@@ -472,7 +495,7 @@ void NextIoTCore::keepWifiTrial() {
 
 void NextIoTCore::keepWifi() {
   if (wifiTrial_) keepWifiTrial();
-  if (wifiConnected()) {
+  if (networkConnected()) {
     wifiDownSince_ = 0;
     wifiRestartPending_ = false;
     return;
@@ -499,7 +522,7 @@ void NextIoTCore::keepWifi() {
 void NextIoTCore::loop() {
   keepWifi();
   for (NextIoTModule* m = modules_; m; m = m->next_) m->always();
-  if (!ready_ || !wifiConnected()) return;
+  if (!ready_ || !networkConnected()) return;
   if (onlineSince_ == 0) onlineSince_ = nextiotStamp(millis());
 
   keepClock();
@@ -842,8 +865,9 @@ bool NextIoTCore::flushQueue() {
     if (lastError_.length() == 0) lastError_ = "Call begin() first";
     return false;
   }
-  if (!wifiConnected()) {
-    lastError_ = "Wi-Fi is not connected: readings wait on the device until it is back";
+  if (!networkConnected()) {
+    lastError_ = networkCheck_ ? "Network is not connected: readings wait on the device until it is back"
+                               : "Wi-Fi is not connected: readings wait on the device until it is back";
     retryQueue_ = queued() > 0;
     return false;
   }
@@ -981,7 +1005,7 @@ void NextIoTCore::log(LogLevel level, const String& message) {
 
 
 void NextIoTCore::flushLogs(bool force) {
-  if (logs_.empty() || !ready_ || !wifiConnected()) return;
+  if (logs_.empty() || !ready_ || !networkConnected()) return;
   if (!force && millis() - lastLogFlush_ < kLogFlushMs) return;
   lastLogFlush_ = millis();
   String body;
@@ -1017,11 +1041,11 @@ bool NextIoTCore::sleep(uint32_t seconds) {
   stampCurrent();
   // Give Wi-Fi a moment, then send what is waiting.
   const uint32_t started = millis();
-  while (!wifiConnected() && millis() - started < 10000) {
+  while (!networkConnected() && millis() - started < 10000) {
     keepWifi();
     delay(100);
   }
-  const bool online = ready_ && wifiConnected();
+  const bool online = ready_ && networkConnected();
   if (online) {
     keepClock();
     if (uplink_) uplink_->keep();

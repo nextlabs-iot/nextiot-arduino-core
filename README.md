@@ -72,6 +72,8 @@ they share file names, and Arduino would pick one of the two copies.
 |---|---|
 | `NextIoTCore(url, deviceId, secret)` | `""` = use the value this device remembers |
 | `setWifi(ssid, password = "")` | The library joins and rejoins Wi-Fi |
+| `setNetworkCheck(online)` | Online through something else (ESP32 Ethernet): the library asks `online()` and never starts Wi-Fi; before `begin()` |
+| `networkConnected()`, `hasNetworkCheck()` | Online now (`wifiConnected()` is the same); whether a check was given |
 | `setCACert(pem)` | Verify the server |
 | `setTimezone(zone)`, `setNtpServer(host)` | How times are written; NTP fallback |
 | `setQueuePersistence(on)`, `setQueueSize(n)` | The outbox in flash; its size |
